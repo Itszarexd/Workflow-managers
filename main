@@ -1,0 +1,64 @@
+import requests
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from prefect import task, flow
+
+## 1. EXTRACT
+@task
+def get_crypto_data():
+    url = "https://api.coingecko.com/api/v3/simple/price"
+    params = {
+        'ids': 'bitcoin,ethereum,cardano',
+        'vs_currencies': 'usd',
+        'include_24hr_change': 'true'
+    }
+    response = requests.get(url, params=params)
+    response.raise_for_status()
+    return response.json()
+
+## 2. TRANSFORM
+@task
+def parse_crypto_data(raw_data):
+    parsed_results = []
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    for coin, info in raw_data.items():
+        data_tuple = (
+            timestamp,
+            coin.capitalize(),
+            info['usd'],
+            info['usd_24h_change']
+        )
+        parsed_results.append(data_tuple)
+    return parsed_results
+
+## 3. LOAD
+@task
+def store_crypto_data(data_list):
+    create_table_sql = """
+    CREATE TABLE IF NOT EXISTS crypto_prices (
+        timestamp TEXT,
+        coin_name TEXT,
+        price_usd REAL,
+        change_24h REAL
+    )
+    """
+    insert_sql = "INSERT INTO crypto_prices VALUES (?, ?, ?, ?)"
+
+    with closing(sqlite3.connect("crypto_tracker.db")) as conn:
+        with closing(conn.cursor()) as cursor:
+            cursor.execute(create_table_sql)
+            cursor.executemany(insert_sql, data_list)
+            conn.commit()
+    return "Datos guardados exitosamente."
+
+@flow(name="Crypto ETL Flow")
+def main_flow():
+    data = get_crypto_data()
+    parsed = parse_crypto_data(data)
+    result = store_crypto_data(parsed)
+    print(result)
+
+if __name__ == "__main__":
+    main_flow()
